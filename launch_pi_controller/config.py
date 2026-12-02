@@ -42,10 +42,17 @@ class MidiDeviceConfig:
 
 
 @dataclass(slots=True)
+class BackendConfig:
+    bind_host: str = "127.0.0.1"
+    port: int = 30910
+
+
+@dataclass(slots=True)
 class AppConfig:
     display: DisplayConfig = field(default_factory=DisplayConfig)
     preview: PreviewConfig = field(default_factory=PreviewConfig)
     effect_device: MidiDeviceConfig = field(default_factory=MidiDeviceConfig)
+    backend: BackendConfig = field(default_factory=BackendConfig)
 
 
 DEFAULT_CONFIG_NAME = "config.json"
@@ -76,6 +83,7 @@ def load_config(path: Path) -> AppConfig:
         display=_read_dataclass(raw.get("display", {}), DisplayConfig),
         preview=_read_dataclass(raw.get("preview", {}), PreviewConfig),
         effect_device=_read_dataclass(raw.get("effect_device", {}), MidiDeviceConfig),
+        backend=_read_dataclass(raw.get("backend", {}), BackendConfig),
     )
 
 

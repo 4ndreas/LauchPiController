@@ -160,11 +160,12 @@ Operational functions:
 
 ## Proposed Architecture
 
-Preferred implementation direction for `v1`:
+Desktop/dev mode can still use the existing single-process Python app, but the Pi 3 runtime should now be split:
 
-- main app in Python, because the repo already contains the relevant MIDI/controller logic in Python
-- one fullscreen process with an internal tab system
-- shared services for config, network MIDI I/O, heartbeat, and preview input
+- C++ / SDL owns the fullscreen display path on the Pi
+- Python runs as a local headless controller backend
+- the C++ side talks to the Python backend over localhost UDP JSON
+- Art-Net preview stays in the fast `tools/PiDisplay` renderer path
 
 Suggested module split:
 
@@ -172,16 +173,31 @@ Suggested module split:
 - `tabs/`: preview, effect, color, extras, settings
 - `midi/`: UDP sender/receiver, SysEx init, heartbeat sender, feedback routing
 - `config/`: load/save JSON or YAML settings
-- `services/`: Art-Net receiver, diagnostics, autostart integration
+- `services/`: diagnostics, autostart integration, backend IPC
 
 Recommended runtime behavior:
 
-- start fullscreen immediately after boot
+- start the C++ display/frontend immediately after boot
+- start the Python backend immediately after boot
 - restore previous settings
-- create all configured virtual devices on startup
-- send init SysEx for devices that need it
+- create all configured virtual devices on backend startup
 - keep heartbeat running even when a tab is not active
-- keep UI state in sync with incoming feedback messages
+- keep frontend widgets in sync with incoming backend snapshots
+
+### Pi 3 Runtime Split
+
+The performance measurements on Raspberry Pi 3 changed the deployment plan:
+
+- Python `pygame` preview rendering reaches only about `5-6 fps` and saturates one CPU core
+- the existing C++ SDL preview reaches about `30 fps` at low CPU cost
+
+Because of that, the Pi-focused runtime should be:
+
+1. `artnet_display_sdl` (or its future controller-capable successor) owns the screen
+2. `python main.py --backend` owns Launch Control UDP MIDI, heartbeats, and config
+3. the display/frontend polls the backend on `127.0.0.1:30910`
+
+The current `pygame` app remains useful for desktop iteration and for quickly testing layout changes.
 
 ## Delivery Plan
 
@@ -305,11 +321,15 @@ Still missing:
 
 ### 4. Preview integration strategy
 
+Resolved for Pi 3 runtime:
+
+- live pixels should stay in the existing SDL/C++ renderer path
+- Python should not render the live preview on Pi 3
+
 Still missing:
 
-- whether the existing SDL preview is embedded, wrapped, or reimplemented
-- expected framerate on Pi 3 in the same process as the UI
-- whether the preview must support touch gestures or remain output-only
+- whether the current `artnet_display_sdl` binary grows into the full controller frontend, or whether a second C++ frontend binary is introduced
+- whether the preview remains output-only or also gains touch hit zones
 
 ### 5. Device identity and addressing
 
@@ -388,6 +408,7 @@ Implemented in this folder now:
 - incoming MIDI feedback handling for button colors and control state
 - heartbeat sender compatible with the existing Network MIDI tooling
 - Settings tab with persisted JSON config
+- headless Python backend mode for controller state, Launch Control UDP MIDI, and config snapshots on localhost UDP
 - placeholder Color and Extras tabs until their contracts are defined
 
 Not implemented in `v1` yet:
@@ -395,6 +416,7 @@ Not implemented in `v1` yet:
 - Launch Control SysEx mode handling
 - true Launchpad MK2 matrix emulation
 - finalized Color and Extras MIDI contracts
+- C++ controller frontend that consumes the backend protocol
 - production `systemd` unit files
 
 ## Run
@@ -408,9 +430,48 @@ python main.py
 
 The default config is stored in `config.json`.
 
+Headless backend mode for the Pi split architecture:
+
+```bash
+python main.py --backend
+```
+
+Optional localhost override:
+
+```bash
+python main.py --backend --backend-bind-host 127.0.0.1 --backend-port 30910
+```
+
+### Backend Protocol
+
+The headless backend listens on UDP `127.0.0.1:30910` by default and replies with one JSON packet per request.
+
+Supported request types:
+
+- `{"type":"poll"}`
+- `{"type":"set_slider","key":"knob_1_0","value":64}`
+- `{"type":"button","key":"track_0","value":127}`
+- `{"type":"button","key":"arrow_up","value":127}`
+- `{"type":"set_config","path":"effect_device.target_host","value":"192.168.1.50","persist":true}`
+- `{"type":"save_config"}`
+- `{"type":"reload_config"}`
+
+Response types:
+
+- `snapshot`: full config plus current Effect tab state and MIDI status
+- `error`: validation or protocol error
+
+Notes:
+
+- slider/button values are clamped to MIDI `0..127`
+- supported config paths currently cover `display.*`, `preview.*`, and `effect_device.*`
+- backend endpoint changes are intentionally not hot-reloaded; restart the backend if `backend.*` changes
+- this protocol is intended for a local C++ frontend, not remote clients
+
 Important:
 
 - the checked-in default config uses loopback (`127.0.0.1`) for the Effect device and heartbeat target
+- the checked-in default backend endpoint is `127.0.0.1:30910`
 - the checked-in default config is now Pi-oriented: `display.rotation = 90` and `preview.render_mode = "status"`
 - for desktop testing, switch to `display.rotation = 0` and `preview.render_mode = "image"` if you want the Python app to draw live preview pixels
 - on the Raspberry Pi, update those addresses in the Settings tab or in `config.json`
